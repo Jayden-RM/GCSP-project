@@ -1,36 +1,32 @@
 import math
-
 import pandas as pd
 import streamlit as st
 
 
-def apply_preset(controller, load_b):
-    """Reset the demo through widget keys before Streamlit reruns the page."""
-    st.session_state.update(
-        controller=controller, load_a=80, load_b=load_b, load_c=80, period=30
-    )
+def set_demo(on, group_b):
+    st.session_state.controller = on
+    st.session_state.load_a = 80
+    st.session_state.load_b = group_b
+    st.session_state.load_c = 80
+    st.session_state.period = 30
 
 
-st.set_page_config(page_title="GPU Power Controller", page_icon="?", layout="wide")
+st.set_page_config(page_title="GPU Power Controller", layout="wide")
 st.title("GPU Power-Shaping Controller")
-st.write("Explore how staggering GPU workloads can reduce changes in total power demand.")
-st.caption("Educational simulation using invented values, not live GPU or grid measurements.")
+st.write("Explore how staggering GPU workloads changes total power demand.")
+st.caption("Simulated values, not live GPU or grid measurements.")
 
-defaults = dict(controller=True, load_a=80, load_b=80, load_c=80, period=30)
-for key, value in defaults.items():
-    st.session_state.setdefault(key, value)
+if "controller" not in st.session_state:
+    set_demo(True, 80)
 
 st.sidebar.header("Demo presets")
-st.sidebar.button(
-    "Baseline (OFF)", key="preset_baseline", on_click=apply_preset, args=(False, 80)
-)
-st.sidebar.button(
-    "Equal workloads (ON)", key="preset_equal", on_click=apply_preset, args=(True, 80)
-)
-st.sidebar.button(
-    "Unequal workloads (ON)", key="preset_unequal", on_click=apply_preset, args=(True, 40)
-)
-st.sidebar.caption("Presets reset the cycle to 30 seconds and Groups A and C to 80%.")
+st.sidebar.button("Baseline (OFF)", key="preset_baseline",
+                  on_click=set_demo, args=(False, 80))
+st.sidebar.button("Equal workloads (ON)", key="preset_equal",
+                  on_click=set_demo, args=(True, 80))
+st.sidebar.button("Unequal workloads (ON)", key="preset_unequal",
+                  on_click=set_demo, args=(True, 40))
+st.sidebar.caption("Presets use a 30-second cycle and set Groups A and C to 80%.")
 
 st.sidebar.header("Controls")
 controller = st.sidebar.toggle("Controller ON", key="controller")
@@ -41,66 +37,79 @@ period = st.sidebar.slider("Workload cycle (seconds)", 10, 60, key="period")
 
 if controller:
     st.success("Controller ON - staggered workloads")
+    selected_label = "Controller ON: staggered (MW)"
 else:
     st.info("Controller OFF - synchronized workloads")
+    selected_label = "Controller OFF: synchronized (MW)"
 
-# Each group uses 5 MW at idle and up to 25 MW at full workload.
-# A sine wave represents a repeating workload cycle.
 times = list(range(120))
 without_control = []
 with_control = []
 groups = [[], [], []]
 
+# Each group starts at 5 MW. A sine wave models its repeating workload.
 for t in times:
-    synchronized_total = 0
-    staggered_total = 0
-    for group, load in enumerate([load_a, load_b, load_c]):
-        phase = 2 * math.pi * t / period
-        normal_power = 5 + 20 * load / 100 * (1 + math.sin(phase)) / 2
-        # Separate the three groups by one third of a cycle.
-        shifted_power = 5 + 20 * load / 100 * (1 + math.sin(phase + group * 2 * math.pi / 3)) / 2
-        synchronized_total += normal_power
-        staggered_total += shifted_power
-        groups[group].append(shifted_power if controller else normal_power)
-    without_control.append(synchronized_total)
-    with_control.append(staggered_total if controller else synchronized_total)
+    normal_total = 0
+    selected_total = 0
+    phase = 2 * math.pi * t / period
 
-# Compare the power range, not energy savings. Ignore floating-point noise.
+    for group, load in enumerate([load_a, load_b, load_c]):
+        size = 20 * load / 100
+        normal_power = 5 + size * (1 + math.sin(phase)) / 2
+        power = normal_power
+
+        if controller:
+            # Spread the three groups evenly across the cycle.
+            offset = group * 2 * math.pi / 3
+            power = 5 + size * (1 + math.sin(phase + offset)) / 2
+
+        normal_total += normal_power
+        selected_total += power
+        groups[group].append(power)
+
+    without_control.append(normal_total)
+    with_control.append(selected_total)
+
 original_range = max(without_control) - min(without_control)
 new_range = max(with_control) - min(with_control)
+
+# Treat tiny rounding errors as zero.
 if new_range < 1e-9:
     new_range = 0.0
-reduction = (
-    100 * (original_range - new_range) / original_range
-    if original_range > 1e-9 else None
-)
 
-peak_baseline, peak_selected = st.columns(2)
-peak_baseline.metric("Peak demand � without controller", f"{max(without_control):.1f} MW")
-peak_selected.metric("Peak demand � selected output", f"{max(with_control):.1f} MW")
+if original_range > 1e-9:
+    reduction = 100 * (original_range - new_range) / original_range
+    reduction_text = f"{reduction:.1f}%"
+else:
+    reduction_text = "N/A"
+
+left, right = st.columns(2)
+left.metric("Peak demand without controller", f"{max(without_control):.1f} MW")
+right.metric("Peak demand with current settings", f"{max(with_control):.1f} MW")
 
 a, b, c = st.columns(3)
-a.metric("Fluctuation � without controller", f"{original_range:.1f} MW")
-b.metric("Fluctuation � selected output", f"{new_range:.1f} MW")
-c.metric("Fluctuation reduction", f"{reduction:.1f}%" if reduction is not None else "-")
-st.caption("Fluctuation = highest demand minus lowest demand over the displayed time window.")
-if reduction is None:
-    st.caption("No baseline fluctuation to reduce: all three groups remain at their idle power.")
+a.metric("Fluctuation without controller", f"{original_range:.1f} MW")
+b.metric("Fluctuation with current settings", f"{new_range:.1f} MW")
+c.metric("Fluctuation reduction", reduction_text)
+st.caption("Fluctuation = highest demand minus lowest demand.")
+
+if original_range <= 1e-9:
+    st.caption("All groups are idle, so there is no fluctuation to reduce.")
 elif controller and load_a == load_b == load_c:
-    st.caption("Ideal cancellation for equal repeating workloads; 100% refers to fluctuation, not energy use.")
+    st.caption("Equal repeating workloads cancel ideally. 100% means less fluctuation, not less energy.")
 
 st.subheader("Total power demand")
-selected_label = "Controller ON: staggered (MW)" if controller else "Controller OFF: synchronized (MW)"
 chart = pd.DataFrame({
     "Time (seconds)": times,
     "Without controller (MW)": without_control,
     selected_label: with_control,
 }).set_index("Time (seconds)")
 st.line_chart(chart, x_label="Time (seconds)", y_label="Power demand (MW)")
+
 if controller:
-    st.caption("Compare staggered output with synchronized demand at the same workload settings.")
+    st.caption("Both lines use the same workload settings, with different timing.")
 else:
-    st.caption("With the controller OFF, both lines overlap because they show the same demand.")
+    st.caption("With the controller OFF, both lines overlap.")
 
 st.subheader("GPU groups")
 group_chart = pd.DataFrame({
@@ -110,12 +119,14 @@ group_chart = pd.DataFrame({
     "Group C (MW)": groups[2],
 }).set_index("Time (seconds)")
 st.line_chart(group_chart, x_label="Time (seconds)", y_label="Power demand (MW)")
+
 if controller:
-    st.caption(f"Cycle offsets: A = 0 s, B = {period / 3:.1f} s, C = {2 * period / 3:.1f} s. Each group represents many GPUs.")
+    st.caption(f"Cycle offsets: A = 0 s, B = {period / 3:.1f} s, C = {2 * period / 3:.1f} s.")
 else:
-    st.caption("All three cycles are synchronized. Equal group curves overlap. Each group represents many GPUs.")
+    st.caption("The groups rise and fall together. Equal group lines overlap.")
+st.caption("Each group represents many GPUs.")
 
 st.subheader("How it works")
-st.write("Without control, all three groups rise and fall together. With control, their cycles are offset so they do not all reach peak demand at the same time.")
-st.write("This model changes workload timing. It does not demonstrate energy savings, real resonance detection, temperature protection, or guaranteed grid stability.")
-st.caption("Equal workloads cancel the modeled oscillations almost completely. Real workloads would be less predictable.")
+st.write("Without control, all three groups rise and fall together. With control, their cycles are offset so their peaks occur at different times.")
+st.write("This model only changes workload timing. It does not demonstrate energy savings, resonance detection, temperature protection, or guaranteed grid stability.")
+st.caption("Real workloads would be less predictable than these repeating patterns.")
